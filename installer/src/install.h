@@ -14,6 +14,22 @@ namespace dpi
         Stun, // stun.bin
     };
 
+    // bits for the client checkboxes
+    enum Client : unsigned
+    {
+        kStable = 1u << 0, // app-* with Discord.exe
+        kPtb = 1u << 1,
+        kCanary = 1u << 2,
+        kPhoenix = 1u << 3, // phoenix-*, any channel
+        kAllClients = kStable | kPtb | kCanary | kPhoenix,
+    };
+
+    struct ClientState
+    {
+        unsigned found = 0; // clients present on this PC
+        unsigned installed = 0; // clients that have the proxy now
+    };
+
     struct Settings
     {
         std::string proxyUrl;
@@ -21,6 +37,7 @@ namespace dpi
         uint32_t resendIntervalSec = 0;
         PacketPreset packet = PacketPreset::Builtin;
         bool verboseLog = false;
+        unsigned clients = kAllClients;
     };
 
     struct InstallResult
@@ -32,7 +49,9 @@ namespace dpi
 
     std::vector<std::wstring> DetectAppDirs();
     InstallResult Install(const Settings& s);
-    InstallResult Uninstall();
+    ClientState DetectClients();
+    // removes the proxy from the selected clients only
+    InstallResult Uninstall(unsigned clients);
 
     struct RunningProc
     {

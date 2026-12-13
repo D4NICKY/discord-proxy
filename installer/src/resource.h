@@ -26,3 +26,8 @@
 
 #define IDC_PACKET         1020
 #define IDC_VERBOSE_LOG    1021
+
+#define IDC_CLIENT_STABLE  1030
+#define IDC_CLIENT_PTB     1031
+#define IDC_CLIENT_CANARY  1032
+#define IDC_CLIENT_PHOENIX 1033

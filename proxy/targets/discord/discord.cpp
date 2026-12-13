@@ -105,8 +105,15 @@ namespace dp::targets::discord
         if (slash == std::wstring::npos) return;
         const std::wstring src = modulePath.substr(0, slash + 1);
 
+        // the installer's client checkboxes, everything is allowed by default
+        const std::wstring ini = src + L"discord-proxy.ini";
+        const bool toApp = GetPrivateProfileIntW(L"replicate", L"app", 1, ini.c_str()) != 0;
+        const bool toPhoenix = GetPrivateProfileIntW(L"replicate", L"phoenix", 1, ini.c_str()) != 0;
+
         for (const auto& dst : FindSiblingAppDirs(src))
         {
+            if (!(IsPhoenixDir(dst) ? toPhoenix : toApp)) continue;
+
             // the DLL name depends on the target client, not on ours
             const std::wstring dstDll = dst + (IsPhoenixDir(dst) ? L"CoreMessaging.dll" : L"version.dll");
             if (GetFileAttributesW(dstDll.c_str()) != INVALID_FILE_ATTRIBUTES) continue;

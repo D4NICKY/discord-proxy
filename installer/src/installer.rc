@@ -46,8 +46,12 @@ BEGIN
 
     LTEXT           "auto mode use packet if set, else built in QUIC. set resend ~5s if voice dies after a few minute", -1, 18, 140, 330, 18
 
-    GROUPBOX        "Detected installations", -1, 8, 168, 344, 110
-    LISTBOX         IDC_DETECTED, 18, 180, 326, 90,
+    GROUPBOX        "Clients (unchecked ones get the proxy removed on Install)", -1, 8, 168, 344, 110
+    AUTOCHECKBOX    "Stable",  IDC_CLIENT_STABLE,   18, 180, 50, 10, WS_GROUP | WS_TABSTOP
+    AUTOCHECKBOX    "PTB",     IDC_CLIENT_PTB,      82, 180, 40, 10
+    AUTOCHECKBOX    "Canary",  IDC_CLIENT_CANARY,  136, 180, 50, 10
+    AUTOCHECKBOX    "Phoenix", IDC_CLIENT_PHOENIX, 200, 180, 50, 10
+    LISTBOX         IDC_DETECTED, 18, 194, 326, 80,
                     LBS_USETABSTOPS | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP
 
     AUTOCHECKBOX    "Verbose log (writes discord-proxy.log near version.dll)", IDC_VERBOSE_LOG,

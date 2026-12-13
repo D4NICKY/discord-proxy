@@ -97,8 +97,58 @@ namespace
         return kPacketChoices[sel].preset;
     }
 
+    struct ClientBox
+    {
+        int id;
+        dpi::Client client;
+    };
+
+    constexpr std::array<ClientBox, 4> kClientBoxes = {
+        {
+            {IDC_CLIENT_STABLE, dpi::kStable},
+            {IDC_CLIENT_PTB, dpi::kPtb},
+            {IDC_CLIENT_CANARY, dpi::kCanary},
+            {IDC_CLIENT_PHOENIX, dpi::kPhoenix},
+        }
+    };
+
+    // missing clients stay checked and greyed out, so they get the proxy if they appear later
+    void UpdateClientBoxes(const HWND hDlg, const bool initial)
+    {
+        const auto state = dpi::DetectClients();
+        for (const auto& box : kClientBoxes)
+        {
+            const bool found = (state.found & box.client) != 0;
+            EnableWindow(GetDlgItem(hDlg, box.id), found);
+            if (!found)
+                CheckDlgButton(hDlg, box.id, BST_CHECKED);
+            else if (initial)
+                CheckDlgButton(hDlg, box.id, !state.installed || (state.installed & box.client)
+                                                 ? BST_CHECKED : BST_UNCHECKED);
+        }
+    }
+
+    unsigned ReadClients(const HWND hDlg)
+    {
+        unsigned clients = 0;
+        for (const auto& box : kClientBoxes)
+        {
+            if (IsDlgButtonChecked(hDlg, box.id) == BST_CHECKED) clients |= box.client;
+        }
+        return clients;
+    }
+
+    bool EnsureClientSelected(const HWND hDlg)
+    {
+        const auto found = dpi::DetectClients().found;
+        if (!found || (ReadClients(hDlg) & found)) return true;
+        MessageBoxW(hDlg, L"Select at least one client", L"Discord Proxy Installer", MB_OK | MB_ICONWARNING);
+        return false;
+    }
+
     void RefreshDetected(const HWND hDlg)
     {
+        UpdateClientBoxes(hDlg, false);
         const HWND list = GetDlgItem(hDlg, IDC_DETECTED);
         SendMessageW(list, LB_RESETCONTENT, 0, 0);
         const auto dirs = dpi::DetectAppDirs();
@@ -243,12 +293,14 @@ namespace
 
         s.packet = ReadPacketPreset(hDlg);
         s.verboseLog = (IsDlgButtonChecked(hDlg, IDC_VERBOSE_LOG) == BST_CHECKED);
+        s.clients = ReadClients(hDlg);
 
         return s;
     }
 
     void DoInstall(const HWND hDlg)
     {
+        if (!EnsureClientSelected(hDlg)) return;
         if (!EnsureDiscordClosed(hDlg, L"installing")) return;
         const auto r = dpi::Install(ReadSettings(hDlg));
         SetDlgItemTextW(hDlg, IDC_STATUS, r.summary.c_str());
@@ -259,8 +311,9 @@ namespace
 
     void DoUninstall(const HWND hDlg)
     {
+        if (!EnsureClientSelected(hDlg)) return;
         if (!EnsureDiscordClosed(hDlg, L"uninstalling")) return;
-        const auto r = dpi::Uninstall();
+        const auto r = dpi::Uninstall(ReadClients(hDlg));
         SetDlgItemTextW(hDlg, IDC_STATUS, r.summary.c_str());
         const UINT icon = r.failed ? MB_ICONWARNING : MB_ICONINFORMATION;
         MessageBoxW(hDlg, r.summary.c_str(), L"Discord Proxy Installer", MB_OK | icon);
@@ -277,6 +330,7 @@ namespace
             PopulatePacketCombo(hDlg);
             SetDlgItemTextW(hDlg, IDC_RESEND, L"0");
             SetProxyMode(hDlg, IDC_RADIO_FIELDS);
+            UpdateClientBoxes(hDlg, true);
             RefreshDetected(hDlg);
             return TRUE;
 

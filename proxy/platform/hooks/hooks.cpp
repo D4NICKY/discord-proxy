@@ -3,9 +3,11 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <winhttp.h>
 
 #include <MinHook.h>
 
+#include <cstring>
 #include <string>
 
 #include "infrastructure/logging/log.h"
@@ -26,6 +28,9 @@ namespace dp::platform::hooks
         using WSASendToFn = int (WSAAPI*)(SOCKET, LPWSABUF, DWORD, LPDWORD, DWORD,
                                           const sockaddr*, int,
                                           LPWSAOVERLAPPED, LPWSAOVERLAPPED_COMPLETION_ROUTINE);
+        using SendToFn = int (WSAAPI*)(SOCKET, const char*, int, int, const sockaddr*, int);
+        using ExitProcessFn = void (WINAPI*)(UINT);
+        using IEProxyConfigFn = BOOL (WINAPI*)(WINHTTP_CURRENT_USER_IE_PROXY_CONFIG*);
         using SendFn = int (WSAAPI*)(SOCKET, const char*, int, int);
         using RecvFn = int (WSAAPI*)(SOCKET, char*, int, int);
         using CloseSocketFn = int (WSAAPI*)(SOCKET);
@@ -43,6 +48,9 @@ namespace dp::platform::hooks
         WSASendFn orig_WSASend = nullptr;
         WSASendToFn orig_WSASendTo = nullptr;
         SendFn orig_send = nullptr;
+        SendToFn orig_sendto = nullptr;
+        ExitProcessFn orig_ExitProcess = nullptr;
+        IEProxyConfigFn orig_IEProxyConfig = nullptr;
         RecvFn orig_recv = nullptr;
         CloseSocketFn orig_closesocket = nullptr;
         CreateProcessWFn orig_CreateProcessW = nullptr;
@@ -74,7 +82,10 @@ namespace dp::platform::hooks
             const SOCKET socket = orig_WSASocketW(af, type, proto, info, g, flags);
             if (socket != INVALID_SOCKET && g_ctx)
             {
-                g_ctx->proxy->RegisterSocket(socket, Classify(type, proto));
+                // -1 (FROM_PROTOCOL_INFO) takes type and protocol from info
+                const bool fromInfo = type == FROM_PROTOCOL_INFO && info;
+                g_ctx->proxy->RegisterSocket(socket, Classify(fromInfo ? info->iSocketType : type,
+                                                              fromInfo ? info->iProtocol : proto));
             }
             return socket;
         }
@@ -134,26 +145,61 @@ namespace dp::platform::hooks
             return orig_WSASend(socket, buffers, count, sent, flags, ov, cr);
         }
 
+        void HandleUdpSend(const SOCKET socket, const sockaddr* to, const int toLen, const int payloadLen)
+        {
+            // the fake payload is sent with sendto, which is hooked too
+            static thread_local bool busy = false;
+            if (!g_ctx || busy) return;
+            busy = true;
+
+            domain::SocketInfo info{};
+            const bool firstSend = g_ctx->proxy->Sockets().ClaimFirstSend(socket, info, GetTickCount64());
+            if (firstSend && info.id.IsUdp())
+            {
+                g_ctx->udp->OnFirstUdpSend(socket, to, toLen, payloadLen);
+            }
+            else if (info.id.IsUdp())
+            {
+                g_ctx->udp->MaybeResend(socket, to, toLen);
+            }
+
+            busy = false;
+        }
+
         int WSAAPI Hook_WSASendTo(const SOCKET socket, LPWSABUF buffers, DWORD count, LPDWORD sent,
                                   DWORD flags, const sockaddr* to, int toLen,
                                   LPWSAOVERLAPPED ov, LPWSAOVERLAPPED_COMPLETION_ROUTINE cr)
         {
-            if (g_ctx && buffers && count > 0)
+            if (buffers && count > 0)
             {
-                domain::SocketInfo info{};
-                const bool firstSend = g_ctx->proxy->Sockets().ClaimFirstSend(
-                    socket, info, GetTickCount64());
-                if (firstSend && info.id.IsUdp())
-                {
-                    g_ctx->udp->OnFirstUdpSend(socket,
-                                               to, toLen, static_cast<int>(buffers[0].len));
-                }
-                else if (info.id.IsUdp())
-                {
-                    g_ctx->udp->MaybeResend(socket, to, toLen);
-                }
+                HandleUdpSend(socket, to, toLen, static_cast<int>(buffers[0].len));
             }
             return orig_WSASendTo(socket, buffers, count, sent, flags, to, toLen, ov, cr);
+        }
+
+        int WSAAPI Hook_sendto(const SOCKET socket, const char* buf, const int len, const int flags,
+                               const sockaddr* to, const int toLen)
+        {
+            if (to && toLen > 0) HandleUdpSend(socket, to, toLen, len);
+            return orig_sendto(socket, buf, len, flags, to, toLen);
+        }
+
+        BOOL WINAPI Hook_IEProxyConfig(WINHTTP_CURRENT_USER_IE_PROXY_CONFIG* config)
+        {
+            if (config && g_ctx && g_ctx->cfg->Proxy().IsSet())
+            {
+                const auto url = g_ctx->cfg->Proxy().ToProxyUrl();
+                const size_t bytes = (url.size() + 1) * sizeof(wchar_t);
+                // the caller frees the string with GlobalFree
+                if (auto* copy = static_cast<wchar_t*>(GlobalAlloc(GPTR, bytes)))
+                {
+                    std::memcpy(copy, url.c_str(), bytes);
+                    *config = {};
+                    config->lpszProxy = copy;
+                    return TRUE;
+                }
+            }
+            return orig_IEProxyConfig(config);
         }
 
         void ReplicateOnDiscordLaunch(const LPCWSTR appName)
@@ -163,9 +209,10 @@ namespace dp::platform::hooks
             const size_t slash = name.find_last_of(L"\\/");
             const std::wstring basename = slash == std::wstring::npos ? name : name.substr(slash + 1);
             if (targets::discord::IsDiscordExecutable(basename) ||
-                _wcsicmp(basename.c_str(), L"reg.exe") == 0)
+                _wcsicmp(basename.c_str(), L"reg.exe") == 0 ||
+                _wcsicmp(basename.c_str(), L"updater_bootstrap.exe") == 0)
             {
-                targets::discord::ReplicateToSiblings(g_ctx->moduleDir);
+                targets::discord::ReplicateToSiblings(g_ctx->modulePath);
             }
         }
 
@@ -179,14 +226,33 @@ namespace dp::platform::hooks
                                        startup, procInfo);
         }
 
+        void WINAPI Hook_ExitProcess(const UINT exitCode)
+        {
+            // last chance to cover a folder the updater has just created
+            if (g_ctx && g_ctx->isDiscordProcess)
+            {
+                try
+                {
+                    targets::discord::ReplicateToSiblings(g_ctx->modulePath);
+                }
+                catch (...)
+                {
+                }
+            }
+            orig_ExitProcess(exitCode);
+        }
+
         DWORD WINAPI Hook_GetEnvVarW(LPCWSTR name, LPWSTR buffer, DWORD size)
         {
             if (g_ctx && g_ctx->cfg->Proxy().IsSet() && name)
             {
                 const bool isHttpProxy = _wcsicmp(name, L"http_proxy") == 0;
-                if (const bool isHttpsProxy = _wcsicmp(name, L"https_proxy") == 0; isHttpProxy || isHttpsProxy)
+                const bool isHttpsProxy = _wcsicmp(name, L"https_proxy") == 0;
+                const bool isAllProxy = g_ctx->isPhoenix && _wcsicmp(name, L"all_proxy") == 0;
+                if (isHttpProxy || isHttpsProxy || isAllProxy)
                 {
-                    const auto v = g_ctx->cfg->Proxy().ToHttpEnv();
+                    const auto v = g_ctx->isPhoenix ? g_ctx->cfg->Proxy().ToProxyUrl()
+                                                    : g_ctx->cfg->Proxy().ToHttpEnv();
                     if (const DWORD required = static_cast<DWORD>(v.size()) + 1; !buffer || size < required) return required;
                     std::wmemcpy(buffer, v.c_str(), v.size());
                     buffer[v.size()] = L'\0';
@@ -285,6 +351,7 @@ namespace dp::platform::hooks
         InstallOne(log, L"ws2_32.dll", "WSASocketA", Hook_WSASocketA, orig_WSASocketA);
         InstallOne(log, L"ws2_32.dll", "WSASend", Hook_WSASend, orig_WSASend);
         InstallOne(log, L"ws2_32.dll", "WSASendTo", Hook_WSASendTo, orig_WSASendTo);
+        InstallOne(log, L"ws2_32.dll", "sendto", Hook_sendto, orig_sendto);
         InstallOne(log, L"ws2_32.dll", "send", Hook_send, orig_send);
         InstallOne(log, L"ws2_32.dll", "recv", Hook_recv, orig_recv);
         InstallOne(log, L"ws2_32.dll", "closesocket", Hook_closesocket, orig_closesocket);
@@ -292,10 +359,20 @@ namespace dp::platform::hooks
         InstallOne(log, L"kernel32.dll", "GetEnvironmentVariableW", Hook_GetEnvVarW, orig_GetEnvVarW);
         InstallOne(log, L"kernel32.dll", "GetCommandLineW", Hook_GetCommandLineW, orig_GetCommandLineW);
 
+        InstallOne(log, L"kernel32.dll", "ExitProcess", Hook_ExitProcess, orig_ExitProcess);
+
+        if (g_ctx->isPhoenix && g_ctx->cfg->Proxy().IsSet() && GetModuleHandleW(L"winhttp.dll"))
+        {
+            InstallOne(log, L"winhttp.dll", "WinHttpGetIEProxyConfigForCurrentUser",
+                       Hook_IEProxyConfig, orig_IEProxyConfig);
+        }
+
         // Discord 1.0.9273+ updater takes its proxy only from Internet Settings in the registry.
         // Hook kernelbase, not advapi32: advapi32 only forwards there, and callers that import
         // the api-ms-win-core-registry set would skip an advapi32 hook.
-        if (g_ctx->cfg->Proxy().IsSet())
+        // Phoenix gets the proxy from the hooks above; a host:port registry value would make
+        // it treat a SOCKS5 proxy as HTTP.
+        if (!g_ctx->isPhoenix && g_ctx->cfg->Proxy().IsSet())
         {
             InstallOne(log, L"kernelbase.dll", "RegQueryValueExW", Hook_RegQueryValueExW, orig_RegQueryValueExW);
             InstallOne(log, L"kernelbase.dll", "RegGetValueW", Hook_RegGetValueW, orig_RegGetValueW);

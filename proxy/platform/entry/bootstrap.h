@@ -17,7 +17,7 @@ namespace dp::platform::entry
     class Bootstrap
     {
     public:
-        bool Initialize(const std::wstring& moduleDir);
+        bool Initialize(const std::wstring& modulePath);
         void Shutdown();
 
         application::IConfigProvider& Config() { return config_; }
@@ -25,6 +25,7 @@ namespace dp::platform::entry
         [[nodiscard]] application::ProxyService& Proxy() const { return *proxy_; }
         [[nodiscard]] application::UdpRelayService& Udp() const { return *udp_; }
 
+        [[nodiscard]] const std::wstring& ModulePath() const { return modulePath_; }
         [[nodiscard]] const std::wstring& ModuleDir() const { return moduleDir_; }
         [[nodiscard]] const std::wstring& CommandLineCache() const { return commandLineCache_; }
         [[nodiscard]] bool IsDiscordProcess() const { return isDiscordProcess_; }
@@ -32,9 +33,11 @@ namespace dp::platform::entry
     private:
         void BuildCommandLineCache();
 
+        std::wstring modulePath_;
         std::wstring moduleDir_;
         std::wstring commandLineCache_;
         bool isDiscordProcess_ = false;
+        bool isPhoenix_ = false;
 
         infrastructure::config::IniConfigProvider config_;
         infrastructure::logging::FileLogger log_;

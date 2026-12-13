@@ -29,9 +29,10 @@ namespace dp::platform::hooks
         application::ProxyService* proxy = nullptr;
         application::UdpRelayService* udp = nullptr;
 
-        std::wstring moduleDir;
+        std::wstring modulePath;
         std::wstring commandLineCache;
         bool isDiscordProcess = false;
+        bool isPhoenix = false;
     };
 
     void SetContext(HookContext* ctx);

@@ -4,6 +4,7 @@
 
 #include <string>
 
+#include "platform/coremessaging_proxy/coremessaging_proxy.h"
 #include "platform/entry/bootstrap.h"
 #include "platform/version_proxy/version_proxy.h"
 #include "targets/discord/discord.h"
@@ -12,22 +13,25 @@ namespace
 {
     HMODULE g_self = nullptr;
 
-    std::wstring GetModuleDir(const HMODULE mod)
+    std::wstring GetModulePath(const HMODULE mod)
     {
         wchar_t buf[MAX_PATH];
         const DWORD name = GetModuleFileNameW(mod, buf, MAX_PATH);
-        if (name == 0 || name >= MAX_PATH) return L".\\";
-        const std::wstring path(buf, name);
+        if (name == 0 || name >= MAX_PATH) return {};
+        return std::wstring(buf, name);
+    }
+
+    bool IsLoadedAsCoreMessaging(const std::wstring& path)
+    {
         const auto slash = path.find_last_of(L"\\/");
-        if (slash == std::wstring::npos) return L".\\";
-        return path.substr(0, slash + 1);
+        return _wcsicmp(path.c_str() + (slash == std::wstring::npos ? 0 : slash + 1), L"CoreMessaging.dll") == 0;
     }
 
     DWORD WINAPI ReplicateThread(LPVOID)
     {
         if (const auto& root = dp::platform::entry::Root(); root.IsDiscordProcess())
         {
-            dp::targets::discord::ReplicateToSiblings(root.ModuleDir());
+            dp::targets::discord::ReplicateToSiblings(root.ModulePath());
         }
         return 0;
     }
@@ -43,9 +47,13 @@ extern "C" BOOL WINAPI DllMain(const HINSTANCE hinst, const DWORD reason, LPVOID
             DisableThreadLibraryCalls(hinst);
             try
             {
-                dp::platform::version_proxy::LoadOriginal();
+                const std::wstring path = GetModulePath(g_self);
+                if (IsLoadedAsCoreMessaging(path))
+                    dp::platform::coremessaging_proxy::LoadOriginal();
+                else
+                    dp::platform::version_proxy::LoadOriginal();
 
-                if (!dp::platform::entry::Root().Initialize(GetModuleDir(g_self)))
+                if (!dp::platform::entry::Root().Initialize(path))
                 {
                     return FALSE;
                 }

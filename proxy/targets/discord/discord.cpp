@@ -16,8 +16,12 @@ namespace dp::targets::discord
             L"DiscordCanary.exe",
         };
 
-        constexpr std::array<const wchar_t*, 3> kReplicatedFiles = {
-            L"version.dll",
+        constexpr std::array<const wchar_t*, 2> kDirPrefixes = {
+            L"app-",
+            L"phoenix-",
+        };
+
+        constexpr std::array<const wchar_t*, 2> kReplicatedFiles = {
             L"discord-proxy.ini",
             L"discord-proxy-packet.bin", // optional
         };
@@ -59,6 +63,15 @@ namespace dp::targets::discord
         return false;
     }
 
+    bool IsPhoenixDir(const std::wstring& dir)
+    {
+        const std::wstring trimmed = TrimTrailingSlash(dir);
+        const size_t slash = trimmed.find_last_of(L"\\/");
+        const std::wstring leaf = slash == std::wstring::npos ? trimmed : trimmed.substr(slash + 1);
+        if (_wcsnicmp(leaf.c_str(), L"phoenix-", 8) == 0) return true;
+        return GetFileAttributesW((WithSlash(dir) + L"discord_media_core.dll").c_str()) != INVALID_FILE_ATTRIBUTES;
+    }
+
     std::vector<std::wstring> FindSiblingAppDirs(const std::wstring& moduleDir)
     {
         std::vector<std::wstring> result;
@@ -68,32 +81,37 @@ namespace dp::targets::discord
         if (slash == std::wstring::npos) return result;
         const std::wstring parent = trimmed.substr(0, slash);
 
-        const std::wstring search = parent + L"\\app-*";
-        WIN32_FIND_DATAW fd{};
-        const HANDLE h = FindFirstFileW(search.c_str(), &fd);
-        if (h == INVALID_HANDLE_VALUE) return result;
-        do
+        for (auto* prefix : kDirPrefixes)
         {
-            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
-            std::wstring name = fd.cFileName;
-            if (name == L"." || name == L"..") continue;
-            if (std::wstring full = parent + L"\\" + name + L"\\"; DirHasDiscordExecutable(full)) result.push_back(full);
+            const std::wstring search = parent + L"\\" + prefix + L"*";
+            WIN32_FIND_DATAW fd{};
+            const HANDLE h = FindFirstFileW(search.c_str(), &fd);
+            if (h == INVALID_HANDLE_VALUE) continue;
+            do
+            {
+                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+                std::wstring full = parent + L"\\" + fd.cFileName + L"\\";
+                if (DirHasDiscordExecutable(full)) result.push_back(full);
+            }
+            while (FindNextFileW(h, &fd));
+            FindClose(h);
         }
-        while (FindNextFileW(h, &fd));
-        FindClose(h);
         return result;
     }
 
-    void ReplicateToSiblings(const std::wstring& moduleDir)
+    void ReplicateToSiblings(const std::wstring& modulePath)
     {
-        const std::wstring src = WithSlash(moduleDir);
-        const auto siblings = FindSiblingAppDirs(moduleDir);
+        const size_t slash = modulePath.find_last_of(L"\\/");
+        if (slash == std::wstring::npos) return;
+        const std::wstring src = modulePath.substr(0, slash + 1);
 
-        for (const auto& dst : siblings)
+        for (const auto& dst : FindSiblingAppDirs(src))
         {
-            std::wstring dstDll = dst + L"version.dll";
+            // the DLL name depends on the target client, not on ours
+            const std::wstring dstDll = dst + (IsPhoenixDir(dst) ? L"CoreMessaging.dll" : L"version.dll");
             if (GetFileAttributesW(dstDll.c_str()) != INVALID_FILE_ATTRIBUTES) continue;
 
+            CopyFileW(modulePath.c_str(), dstDll.c_str(), TRUE);
             for (auto* file : kReplicatedFiles)
             {
                 std::wstring s = src + file;

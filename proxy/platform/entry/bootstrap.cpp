@@ -35,14 +35,18 @@ namespace dp::platform::entry
         if (config_.Proxy().IsSet() && isDiscordProcess_)
         {
             commandLineCache_.append(L" --proxy-server=");
-            commandLineCache_.append(config_.Proxy().ToChromeProxy());
+            commandLineCache_.append(isPhoenix_ ? config_.Proxy().ToProxyUrl()
+                                                : config_.Proxy().ToChromeProxy());
             commandLineCache_.append(L" --disable-quic");
         }
     }
 
-    bool Bootstrap::Initialize(const std::wstring& moduleDir)
+    bool Bootstrap::Initialize(const std::wstring& modulePath)
     {
-        moduleDir_ = moduleDir;
+        modulePath_ = modulePath;
+        const auto slash = modulePath.find_last_of(L"\\/");
+        moduleDir_ = slash == std::wstring::npos ? L".\\" : modulePath.substr(0, slash + 1);
+        isPhoenix_ = targets::discord::IsPhoenixDir(moduleDir_);
         const std::wstring exeBase = BaseName(GetExePath());
         isDiscordProcess_ = targets::discord::IsDiscordExecutable(exeBase);
 
@@ -58,15 +62,17 @@ namespace dp::platform::entry
         BuildCommandLineCache();
 
         proxy_ = std::make_unique<application::ProxyService>(config_, log_);
+        proxy_->SetNativeSocks5(isPhoenix_);
         udp_ = std::make_unique<application::UdpRelayService>(config_, log_, *proxy_);
 
         hookCtx_.cfg = &config_;
         hookCtx_.log = &log_;
         hookCtx_.proxy = proxy_.get();
         hookCtx_.udp = udp_.get();
-        hookCtx_.moduleDir = moduleDir_;
+        hookCtx_.modulePath = modulePath_;
         hookCtx_.commandLineCache = commandLineCache_;
         hookCtx_.isDiscordProcess = isDiscordProcess_;
+        hookCtx_.isPhoenix = isPhoenix_;
         hooks::SetContext(&hookCtx_);
 
         hooks_ = std::make_unique<hooks::WinsockHookManager>(config_, log_, *proxy_, *udp_);

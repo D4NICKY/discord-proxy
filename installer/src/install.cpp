@@ -4,6 +4,7 @@
 #include <shlobj.h>
 #include <tlhelp32.h>
 
+#include <algorithm>
 #include <array>
 #include <sstream>
 
@@ -49,9 +50,101 @@ namespace dpi
             return false;
         }
 
-        void EnumerateAppDirs(const std::wstring& base, std::vector<std::wstring>& out)
+        constexpr std::array<const wchar_t*, 2> kDirPrefixes = {
+            L"app-", L"phoenix-",
+        };
+
+        std::wstring LeafName(const std::wstring& p)
         {
-            const std::wstring search = base + L"\\app-*";
+            const auto slash = p.find_last_of(L"\\/");
+            return slash == std::wstring::npos ? p : p.substr(slash + 1);
+        }
+
+        std::wstring ParentDir(const std::wstring& p)
+        {
+            const auto slash = p.find_last_of(L"\\/");
+            return slash == std::wstring::npos ? L"" : p.substr(0, slash);
+        }
+
+        bool HasPrefix(const std::wstring& s, const wchar_t* prefix)
+        {
+            return _wcsnicmp(s.c_str(), prefix, wcslen(prefix)) == 0;
+        }
+
+        bool IsPhoenixDir(const std::wstring& dir)
+        {
+            return HasPrefix(LeafName(dir), L"phoenix-") || FileExists(dir + L"\\discord_media_core.dll");
+        }
+
+        std::wstring ReadUserString(const std::wstring& key, const wchar_t* value)
+        {
+            wchar_t buf[1024]{};
+            DWORD size = sizeof(buf);
+            if (RegGetValueW(HKEY_CURRENT_USER, key.c_str(), value, RRF_RT_REG_SZ, nullptr, buf, &size) != ERROR_SUCCESS)
+                return L"";
+            return buf;
+        }
+
+        void AddBaseDir(std::wstring dir, std::vector<std::wstring>& out)
+        {
+            while (!dir.empty() && (dir.back() == L'\\' || dir.back() == L'/')) dir.pop_back();
+            if (dir.empty() || !DirExists(dir)) return;
+            const bool known = std::any_of(out.begin(), out.end(), [&](const std::wstring& d)
+            {
+                return _wcsicmp(d.c_str(), dir.c_str()) == 0;
+            });
+            if (!known) out.push_back(dir);
+        }
+
+        // folders that contain app-* / phoenix-*
+        std::vector<std::wstring> FindBaseDirs()
+        {
+            std::vector<std::wstring> out;
+
+            constexpr std::array<const wchar_t*, 4> kUninstallNames = {
+                L"Discord", L"DiscordPTB", L"DiscordCanary", L"DiscordPhoenix",
+            };
+            for (auto* name : kUninstallNames)
+            {
+                const std::wstring key =
+                    std::wstring(L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\") + name;
+                AddBaseDir(ReadUserString(key, L"InstallLocation"), out);
+            }
+
+            // discord:// handler: "<base>\app-x\Discord.exe" --url -- "%1"
+            const std::wstring cmd = ReadUserString(L"Software\\Classes\\Discord\\shell\\open\\command", nullptr);
+            if (cmd.size() > 1 && cmd.front() == L'"')
+            {
+                if (const auto end = cmd.find(L'"', 1); end != std::wstring::npos)
+                {
+                    const std::wstring exe = cmd.substr(1, end - 1);
+                    const bool isDiscord = std::any_of(kExeNames.begin(), kExeNames.end(), [&](const wchar_t* n)
+                    {
+                        return _wcsicmp(LeafName(exe).c_str(), n) == 0;
+                    });
+                    std::wstring dir = ParentDir(exe);
+                    for (auto* prefix : kDirPrefixes)
+                    {
+                        if (HasPrefix(LeafName(dir), prefix))
+                        {
+                            dir = ParentDir(dir);
+                            break;
+                        }
+                    }
+                    if (isDiscord) AddBaseDir(dir, out);
+                }
+            }
+
+            if (const auto la = GetLocalAppData(); !la.empty())
+            {
+                for (auto* v : kVariants) AddBaseDir(la + L"\\" + v, out);
+            }
+            return out;
+        }
+
+        void EnumerateAppDirs(const std::wstring& base, const wchar_t* prefix, std::vector<std::wstring>& out)
+        {
+            const std::wstring search = base + L"\\" + prefix + L"*";
             WIN32_FIND_DATAW fd{};
             const HANDLE h = FindFirstFileW(search.c_str(), &fd);
             if (h == INVALID_HANDLE_VALUE) return;
@@ -146,11 +239,9 @@ namespace dpi
     std::vector<std::wstring> DetectAppDirs()
     {
         std::vector<std::wstring> out;
-        const auto la = GetLocalAppData();
-        if (la.empty()) return out;
-        for (auto* v : kVariants)
+        for (const auto& base : FindBaseDirs())
         {
-            if (std::wstring base = la + L"\\" + v; DirExists(base)) EnumerateAppDirs(base, out);
+            for (auto* prefix : kDirPrefixes) EnumerateAppDirs(base, prefix, out);
         }
         return out;
     }
@@ -166,7 +257,7 @@ namespace dpi
         }
         for (const auto& d : dirs)
         {
-            std::wstring dll = d + L"\\version.dll";
+            std::wstring dll = d + (IsPhoenixDir(d) ? L"\\CoreMessaging.dll" : L"\\version.dll");
             std::wstring ini = d + L"\\discord-proxy.ini";
             std::wstring packet = d + L"\\discord-proxy-packet.bin";
 
@@ -278,8 +369,8 @@ namespace dpi
             r.summary = L"No Discord installations found.";
             return r;
         }
-        constexpr std::array<const wchar_t*, 3> kFiles = {
-            L"version.dll", L"discord-proxy.ini", L"discord-proxy-packet.bin",
+        constexpr std::array<const wchar_t*, 4> kFiles = {
+            L"version.dll", L"CoreMessaging.dll", L"discord-proxy.ini", L"discord-proxy-packet.bin",
         };
         for (const auto& d : dirs)
         {

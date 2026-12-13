@@ -1,3 +1,9 @@
+enable_language(ASM_MASM)
+
+# separate target so that C++ compiler options do not reach ml64
+add_library(cm_thunks OBJECT platform/coremessaging_proxy/thunks.asm)
+set_property(TARGET cm_thunks PROPERTY COMPILE_OPTIONS "")
+
 add_library(version SHARED
         domain/proxy/proxy_endpoint.cpp
         domain/socket/socket_state.cpp
@@ -16,6 +22,7 @@ add_library(version SHARED
         platform/hooks/internet_settings.cpp
         platform/version_proxy/version_proxy.cpp
         platform/version_proxy/version.def
+        platform/coremessaging_proxy/coremessaging_proxy.cpp
         platform/entry/bootstrap.cpp
         platform/entry/dllmain.cpp
 
@@ -28,6 +35,7 @@ target_include_directories(version PRIVATE
 
 target_link_libraries(version PRIVATE
         minhook
+        cm_thunks
         ws2_32 crypt32 bcrypt
 )
 

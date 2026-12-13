@@ -14,6 +14,9 @@ namespace dp::application
         void RegisterSocket(domain::SocketHandle sock, domain::TransportProtocol t);
         void UnregisterSocket(domain::SocketHandle sock);
 
+        // Phoenix connects to SOCKS5 itself, do not convert its CONNECT requests
+        void SetNativeSocks5(const bool value) noexcept { nativeSocks5_ = value; }
+
         // used when wrote SOCKS5 handshake
         bool OnFirstTcpSend(domain::SocketHandle sock, char* buf, int len);
 
@@ -26,6 +29,7 @@ namespace dp::application
     private:
         IConfigProvider& cfg_;
         ILogger& log_;
+        bool nativeSocks5_ = false;
         domain::SocketStateMap sockets_;
     };
 } // namespace dp::application

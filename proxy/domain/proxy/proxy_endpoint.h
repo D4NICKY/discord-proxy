@@ -30,5 +30,7 @@ namespace dp::domain
         [[nodiscard]] std::wstring ToChromeProxy() const;
         // http_proxy / https_proxy env
         [[nodiscard]] std::wstring ToHttpEnv() const;
+        // real scheme with auth, for Phoenix which speaks SOCKS5 itself
+        [[nodiscard]] std::wstring ToProxyUrl() const;
     };
 } // namespace dp::domain

@@ -30,4 +30,16 @@ namespace dp::domain
         s.append(host).append(":").append(std::to_string(port));
         return Utf8ToWide(s);
     }
+
+    std::wstring ProxyEndpoint::ToProxyUrl() const
+    {
+        if (!IsSet()) return {};
+        std::string s = IsHttp() ? "http://" : "socks5://";
+        if (HasAuth())
+        {
+            s.append(user).append(":").append(pass).append("@");
+        }
+        s.append(host).append(":").append(std::to_string(port));
+        return Utf8ToWide(s);
+    }
 } // namespace dp::domain

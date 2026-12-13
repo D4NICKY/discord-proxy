@@ -34,7 +34,7 @@ namespace dp::application
         if (!info.id.IsTcp()) return false;
 
         const auto& proxy = cfg_.Proxy();
-        if (infrastructure::socks5::TryConnectViaSocks5(sock, buf, len, proxy, log_))
+        if (!nativeSocks5_ && infrastructure::socks5::TryConnectViaSocks5(sock, buf, len, proxy, log_))
         {
             sockets_.SetFakeHttpProxyPending(sock);
             return true; // suppress the original send

@@ -14,7 +14,7 @@ C++ rewrite, plus fixed voice bypass via fake QUIC Initial packets
     - **or** Fill manually and pick scheme/host/port/user/pass
 4. Pick UDP packet preset if your provider needs more than the built in QUIC fake (try **QUIC google.com** first for Russian DPI)
 5. Choose the clients (Stable, PTB, Canary, Phoenix). **Install** removes the proxy from unchecked ones
-6. Click **Install** and restart Discord
+6. Click **Install** and restart Discord. The settings are remembered for the next launch in `discord-proxy.ini` next to the installer
 
 To uninstall: run the installer again, check the clients and press **Uninstall**
 

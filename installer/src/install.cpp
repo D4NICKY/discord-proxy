@@ -249,6 +249,9 @@ namespace dpi
             o << "[replicate]\r\n";
             o << "app = " << ((s.clients & channel) ? 1 : 0) << "\r\n";
             o << "phoenix = " << ((s.clients & kPhoenix) ? 1 : 0) << "\r\n\r\n";
+            // only the installer reads this, to restore its own choice
+            o << "[installer]\r\n";
+            o << "packet = " << static_cast<int>(s.packet) << "\r\n\r\n";
             o << "[log]\r\n";
             if (s.verboseLog)
             {
@@ -280,6 +283,90 @@ namespace dpi
         return out;
     }
 
+    namespace
+    {
+        constexpr const wchar_t* kIniName = L"\\discord-proxy.ini";
+
+        std::wstring InstallerDir()
+        {
+            wchar_t path[MAX_PATH];
+            const DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
+            if (n == 0 || n >= MAX_PATH) return L"";
+            return ParentDir(std::wstring(path, n));
+        }
+
+        std::string Trim(const std::string& s)
+        {
+            const auto a = s.find_first_not_of(" \t\r\n");
+            if (a == std::string::npos) return "";
+            return s.substr(a, s.find_last_not_of(" \t\r\n") - a + 1);
+        }
+
+        // the file is UTF-8, so GetPrivateProfileString would garble non-ASCII passwords
+        bool ParseIni(const std::wstring& path, Settings& s)
+        {
+            const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                            FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (file == INVALID_HANDLE_VALUE) return false;
+            char buf[8192];
+            DWORD read = 0;
+            const BOOL ok = ReadFile(file, buf, sizeof(buf), &read, nullptr);
+            CloseHandle(file);
+            if (!ok) return false;
+
+            std::istringstream in(std::string(buf, read));
+            std::string line, section;
+            bool hasProxy = false;
+            while (std::getline(in, line))
+            {
+                line = Trim(line);
+                if (line.empty() || line.front() == ';') continue;
+                if (line.front() == '[')
+                {
+                    section = line;
+                    continue;
+                }
+                const auto eq = line.find('=');
+                if (eq == std::string::npos) continue;
+                const std::string key = Trim(line.substr(0, eq));
+                const std::string value = Trim(line.substr(eq + 1));
+
+                if (section == "[proxy]" && key == "url")
+                {
+                    s.proxyUrl = value;
+                    hasProxy = true;
+                }
+                else if (section == "[udp]" && key == "mode") s.udpMode = value;
+                else if (section == "[udp]" && key == "resend_interval_sec")
+                    s.resendIntervalSec = static_cast<uint32_t>(strtoul(value.c_str(), nullptr, 10));
+                else if (section == "[installer]" && key == "packet")
+                {
+                    const int n = atoi(value.c_str());
+                    if (n >= 0 && n <= static_cast<int>(PacketPreset::Stun)) s.packet = static_cast<PacketPreset>(n);
+                }
+                else if (section == "[log]" && key == "level") s.verboseLog = value == "debug";
+            }
+            return hasProxy;
+        }
+    } // namespace
+
+    bool LoadSettings(Settings& out)
+    {
+        // the copy next to the installer is the latest one and survives Uninstall
+        std::vector<std::wstring> dirs = {InstallerDir()};
+        for (auto& d : DetectAppDirs()) dirs.push_back(d);
+        for (const auto& d : dirs)
+        {
+            Settings s = out;
+            if (ParseIni(d + kIniName, s))
+            {
+                out = s;
+                return true;
+            }
+        }
+        return false;
+    }
+
     ClientState DetectClients()
     {
         ClientState state;
@@ -301,6 +388,10 @@ namespace dpi
             r.summary = L"No Discord installations found in %LocalAppData%";
             return r;
         }
+        // remember for the next launch, a read-only folder is not an error
+        const std::string saved = MakeIniContent(s, kStable);
+        WriteAllBytes(InstallerDir() + kIniName, saved.data(), static_cast<DWORD>(saved.size()));
+
         int removed = 0;
         for (const auto& d : dirs)
         {

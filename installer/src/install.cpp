@@ -280,6 +280,57 @@ namespace dpi
         return out;
     }
 
+    namespace
+    {
+        // the installer's own file, clients get a separate one with all settings
+        std::wstring SavedProxyPath()
+        {
+            wchar_t path[MAX_PATH];
+            const DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
+            if (n == 0 || n >= MAX_PATH) return L"";
+            return ParentDir(std::wstring(path, n)) + L"\\discord-proxy.ini";
+        }
+
+        std::string Trim(const std::string& s)
+        {
+            const auto a = s.find_first_not_of(" \t\r\n");
+            if (a == std::string::npos) return "";
+            return s.substr(a, s.find_last_not_of(" \t\r\n") - a + 1);
+        }
+
+        void SaveProxy(const std::string& url)
+        {
+            const std::string content =
+                "[discord-proxy]\r\n"
+                "; Proxy can use http or socks5 protocols\r\n"
+                "proxy = " + url + "\r\n";
+            // a read-only folder is not an error, the proxy is just not remembered
+            WriteAllBytes(SavedProxyPath(), content.data(), static_cast<DWORD>(content.size()));
+        }
+    } // namespace
+
+    std::string LoadSavedProxy()
+    {
+        // read as bytes: the file is UTF-8, GetPrivateProfileString would garble non-ASCII passwords
+        const HANDLE file = CreateFileW(SavedProxyPath().c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return "";
+        char buf[4096];
+        DWORD read = 0;
+        const BOOL ok = ReadFile(file, buf, sizeof(buf), &read, nullptr);
+        CloseHandle(file);
+        if (!ok) return "";
+
+        std::istringstream in(std::string(buf, read));
+        std::string line;
+        while (std::getline(in, line))
+        {
+            const auto eq = line.find('=');
+            if (eq != std::string::npos && Trim(line.substr(0, eq)) == "proxy") return Trim(line.substr(eq + 1));
+        }
+        return "";
+    }
+
     ClientState DetectClients()
     {
         ClientState state;
@@ -301,6 +352,8 @@ namespace dpi
             r.summary = L"No Discord installations found in %LocalAppData%";
             return r;
         }
+        if (!s.proxyUrl.empty()) SaveProxy(s.proxyUrl);
+
         int removed = 0;
         for (const auto& d : dirs)
         {

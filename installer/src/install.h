@@ -48,6 +48,8 @@ namespace dpi
     };
 
     std::vector<std::wstring> DetectAppDirs();
+    // proxy of the last Install, empty if there is none
+    std::string LoadSavedProxy();
     InstallResult Install(const Settings& s);
     ClientState DetectClients();
     // removes the proxy from the selected clients only

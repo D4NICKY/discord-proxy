@@ -263,6 +263,54 @@ namespace
         return url;
     }
 
+    std::wstring Utf8ToWide(const std::string& s)
+    {
+        if (s.empty()) return {};
+        const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+        std::wstring out(static_cast<size_t>(n), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n);
+        return out;
+    }
+
+    // splits [scheme://][user:pass@]host:port into the manual fields
+    bool FillProxyFields(const HWND hDlg, std::wstring url)
+    {
+        std::wstring scheme = L"http", user, pass;
+        if (const auto p = url.find(L"://"); p != std::wstring::npos)
+        {
+            scheme = url.substr(0, p);
+            url.erase(0, p + 3);
+        }
+        if (const auto at = url.rfind(L'@'); at != std::wstring::npos)
+        {
+            const std::wstring auth = url.substr(0, at);
+            url.erase(0, at + 1);
+            const auto colon = auth.find(L':');
+            user = auth.substr(0, colon);
+            if (colon != std::wstring::npos) pass = auth.substr(colon + 1);
+        }
+        const auto colon = url.rfind(L':');
+        if (colon == std::wstring::npos) return false;
+
+        const LRESULT sel = SendMessageW(GetDlgItem(hDlg, IDC_SCHEME), CB_FINDSTRINGEXACT, static_cast<WPARAM>(-1),
+                                         reinterpret_cast<LPARAM>(scheme.c_str()));
+        if (sel == CB_ERR) return false;
+        SendMessageW(GetDlgItem(hDlg, IDC_SCHEME), CB_SETCURSEL, sel, 0);
+        SetDlgItemTextW(hDlg, IDC_HOST, url.substr(0, colon).c_str());
+        SetDlgItemTextW(hDlg, IDC_PORT, url.substr(colon + 1).c_str());
+        SetDlgItemTextW(hDlg, IDC_USER, user.c_str());
+        SetDlgItemTextW(hDlg, IDC_PASS, pass.c_str());
+        return true;
+    }
+
+    void RestoreProxy(const HWND hDlg)
+    {
+        const std::wstring url = Utf8ToWide(dpi::LoadSavedProxy());
+        if (url.empty() || FillProxyFields(hDlg, url)) return;
+        SetDlgItemTextW(hDlg, IDC_PROXY_URL, url.c_str());
+        SetProxyMode(hDlg, IDC_RADIO_URL);
+    }
+
     dpi::Settings ReadSettings(const HWND hDlg)
     {
         dpi::Settings s;
@@ -330,6 +378,7 @@ namespace
             PopulatePacketCombo(hDlg);
             SetDlgItemTextW(hDlg, IDC_RESEND, L"0");
             SetProxyMode(hDlg, IDC_RADIO_FIELDS);
+            RestoreProxy(hDlg);
             UpdateClientBoxes(hDlg, true);
             RefreshDetected(hDlg);
             return TRUE;
